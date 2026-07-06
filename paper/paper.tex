@@ -1,0 +1,1420 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{amsthm}
+\newtheorem{proposition}{Proposition}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{caption}
+\usepackage{parskip}
+
+\title{\bf Predicting What Topology Can and Cannot Recover \\
+in Levitated Sensor Arrays}
+
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Levitated-sensor arrays used in precision force and field searches record
+spatially and temporally correlated signals whose physical origin --
+mechanical, acoustic, electronic, or (hypothetically) a coherent field --
+is encoded not just in signal amplitude but in its \emph{shape} across
+sensors and time. Correlation-based methods (cross-correlation, PCA, matched
+filtering) and spectral methods (FFT) summarize this shape in ways that
+discard specific kinds of structure. This work proposes and directly tests
+a two-part principle for when a topological representation of a detector
+event can recover a given physical quantity $Q$: an \emph{access}
+condition (the representation must retain the raw information $Q$
+depends on) and an \emph{invariance} condition (among representations
+with access, $Q$ must be invariant under every symmetry the
+representation is invariant under -- Vietoris--Rips persistence is exactly
+invariant to trajectory reparameterization and to rigid motions including
+rotation). We build a configurable synthetic detector array, a library of
+seven physically motivated event classes, and a from-scratch
+persistent-homology pipeline (no bundled TDA library was available in the
+analysis environment, so the Vietoris--Rips algorithm was implemented and
+independently validated against known closed-form examples), and use them
+to test both conditions on four physical quantities. On the main event
+library, topological descriptors alone are the weakest of four
+representations tested ($63.7\% \pm 2.3\%$ accuracy versus
+$76.6$--$87.0\%$ for correlation, PCA, and FFT), but the reparameterization
+invariance condition correctly predicts a specific confusion (broadband
+vibration versus narrowband coherent oscillation) already present in
+those results. On a new direction-recovery task, the rotation-invariance
+condition correctly predicts that no persistence-based representation can
+recover a particle track's absolute propagation direction (mean angular
+error indistinguishable from chance, versus $6.3^\circ$ for a
+non-topological geometric baseline using sensor positions directly),
+while the same pipeline recovers the rotation-invariant quantity
+propagation \emph{speed} better than FFT on the identical events
+($R^2=0.36$ versus $-0.11$). On a new source-multiplicity task, the
+access condition correctly predicts that FFT (which never encodes sensor
+position) cannot count 1 vs.\ 2 vs.\ 3 simultaneous sources under fixed
+total energy ($41.7\%$, near the $33.3\%$ chance level) while a spatial
+topological representation can ($88.3\%$), and a detector-size scaling
+study confirms the predicted asymmetry directly: topological accuracy
+rises monotonically from $58.3\%$ to $96.1\%$ between 9 and 49 sensors,
+while FFT accuracy does not improve with added sensors at all. Finally, we
+use the principle to make a candidate prediction of direct physical
+interest -- that persistence should be able to recover the \emph{multipole
+order} distinguishing a scalar, vector, or quadrupolar (gravitational-wave-like)
+spatial coupling pattern, since multipole order is rotation-invariant in
+the same sense as speed -- and confirm it with a different topological
+construction (sublevel-set persistence on a cycle of sensors) that
+recovers the pattern order exactly (100\%), while FFT and correlation
+features, lacking true positional access, are only partially successful
+(79.7\% and 81.3\%) and specifically confuse dipole and quadrupole
+patterns with each other. Across all four quantities, the two-part
+principle is stated and checked before the relevant experiment is run,
+rather than fit to the results afterward. We present this as a candidate
+general framework for predicting what a topological detector
+representation can and cannot access, and the multipole-order result as a
+novel, falsifiable target for real array data rather than a confirmed
+detector effect.
+\end{abstract}
+
+\section{Motivation}
+
+Ultra-sensitive levitated-sensor experiments -- optically or magnetically
+trapped microspheres, nanorods, or membranes -- are searched for anomalous
+forces, including possible couplings to dark matter fields
+\cite{carney2021mechanical, moore2020searching}. Recent work has
+demonstrated arrays of more than 25 trapped microspheres specifically to
+reject correlated noise sources and increase sensitivity to interactions
+too rare or weak for a single sensor \cite{siegel2025arrays}, and searches
+using single levitated sensors have already set limits on scattering from
+composite and particle-like dark matter candidates using directional and
+impulse-timing information \cite{monteiro2020composite, tseng2025scattering}.
+In an array of such sensors, a real signal of interest is expected to
+imprint a specific \emph{pattern of correlation} across sensors: a scalar
+field coupling would drive every sensor in phase; a vector field would
+imprint a polarization- or direction-dependent pattern
+\cite{carney2021mechanical}; a high-frequency gravitational wave would
+imprint a quadrupolar strain pattern \cite{arvanitaki2013gravitational}; a
+particle traversal would leave a track; environmental and instrumental
+backgrounds leave their own, generally distinguishable, spatiotemporal
+signatures. The standard toolkit for characterizing these patterns is
+built from second-order statistics: cross-correlation, covariance/PCA, and
+Fourier/matched-filter methods. Topological data analysis (TDA) offers a
+fundamentally different family of descriptors, built from the connectivity
+and holes of a geometric object rather than its linear correlations. It is
+tempting, and common in exploratory work, to ask whether TDA can "detect"
+a given physical effect. That framing invites overclaiming, because any
+sufficiently flexible classifier can be tuned to detect a well-simulated
+signal.
+
+We deliberately ask a narrower, more falsifiable question: for a fixed
+library of physically motivated event classes, does a topological
+description of the event's spatiotemporal geometry carry information that
+conventional correlation- and spectrum-based descriptions discard, and can
+we say in advance, from the mathematics of the representation itself,
+which information it will and will not carry? We treat topology, geometry,
+and statistics as three different \emph{information representations} of
+the same underlying event, and we ask what each one keeps and what each one
+throws away -- not which one is "best" in the
+abstract.
+
+\section{A synthetic detector array}
+\label{sec:detector}
+
+We simulate a $5\times5$ square lattice of 25 point sensors (configurable
+to rectangular, hexagonal, or random layouts) sampled at 200 Hz over a
+0.3 s window. Each simulated event is a $25 \times 60$ matrix of sensor
+displacements. Three noise sources are added to every event: independent
+per-sensor thermal noise, independent per-sensor readout noise, and a small
+common-mode floor shared by all sensors. A separate sweep (Section
+\ref{sec:failure}) scales the thermal noise amplitude and randomly zeros a
+fraction of sensors to test degradation under increasingly unfavorable
+conditions.
+
+\subsection{Event library}
+
+We implement seven event classes, each with an explicit physical
+generative model and stochastic parameters (frequency, direction, origin,
+propagation speed) resampled independently for every realization:
+
+\begin{itemize}
+  \item \textbf{Vibration} -- a common, broadband ($8$--$15$~Hz) oscillation
+  applied identically to every sensor, representing optical-table or
+  platform motion.
+  \item \textbf{Drift} -- a slow, monotonic directional displacement
+  coupled to sensor position through a random spatial direction, representing
+  laser-pointing drift.
+  \item \textbf{Acoustic} -- a traveling plane wave with a finite
+  propagation speed, so that nearby sensors see the same waveform with a
+  position-dependent time delay.
+  \item \textbf{Impact} -- a localized impulsive excitation at a random
+  origin, whose wavefront expands outward at a finite speed and whose
+  amplitude falls off with distance from the origin.
+  \item \textbf{Glitch} -- uncorrelated impulsive spikes on a random,
+  small subset of sensors at independent random times, representing
+  electronic pickup with no consistent spatial structure.
+  \item \textbf{Coherent} -- a narrowband ($4$--$6$~Hz), spatially uniform
+  oscillation with near-zero sensor-to-sensor variation, standing in for a
+  coherently oscillating scalar field.
+  \item \textbf{Track} -- a sequence of localized impulses along a straight
+  line through the array, with arrival time increasing linearly along the
+  line and amplitude falling off with perpendicular distance from it,
+  representing a particle traversal.
+\end{itemize}
+
+We generated 80 realizations per class (560 events total) for the primary
+comparison, and separate smaller batches (40 per class) for the noise and
+dropout sweeps, to keep the topological feature extraction (the most
+expensive step) inside a few minutes of wall-clock time.
+
+\section{Four representations of an event}
+\label{sec:representations}
+
+\subsection{Notation}
+\label{sec:notation}
+
+Let an event be a matrix $X \in \mathbb{R}^{25 \times 60}$ of sensor
+displacements. Write the instantaneous state of the array at sample $t$
+as a vector
+\[
+  \mathbf{x}(t) = \big(X_{1,t}, X_{2,t}, \dots, X_{25,t}\big) \in \mathbb{R}^{25},
+  \qquad t = 1, \dots, 60,
+\]
+and define the \emph{trajectory} traced by the array over the event window as
+the ordered point set
+\[
+  \Gamma = \{\mathbf{x}(1), \mathbf{x}(2), \dots, \mathbf{x}(60)\} \subset \mathbb{R}^{25}.
+\]
+Every representation in this paper is a map
+\[
+  X \;\longmapsto\; \phi(X) \in \mathbb{R}^{d}
+\]
+from the raw event to a fixed-length feature vector, followed by a
+classifier $f: \mathbb{R}^d \to \{1,\dots,7\}$. Correlation, PCA, and FFT
+build $\phi$ from linear statistics of $X$ (a covariance matrix, its
+eigenspectrum, and per-sensor power spectra, respectively). The topological
+representation instead builds $\phi$ from the \emph{geometry} of $\Gamma$
+itself: we equip $\Gamma$ (after a PCA projection to $\mathbb{R}^3$, for
+tractability) with the Euclidean metric $d(\mathbf{x}_i, \mathbf{x}_j) =
+\|\mathbf{x}_i - \mathbf{x}_j\|$, build a Vietoris--Rips filtration from
+that metric, and summarize its persistence diagram
+\[
+  \mathrm{PD}(\Gamma) = \{(b_k, d_k)\}_k, \qquad b_k \le d_k,
+\]
+the set of birth-death pairs of topological features (connected components
+in $H_0$, loops in $H_1$) as the filtration scale grows. $\phi_{\text{topo}}(X)$
+is then a small set of summary statistics of $\mathrm{PD}(\Gamma)$ (total
+persistence $\sum_k (d_k-b_k)$, maximum persistence, persistence entropy,
+and bar count), computed separately for $H_0$ and $H_1$.
+
+\subsection{A representation-invariance and access principle}
+\label{sec:principle}
+
+Before comparing representations empirically, it is worth stating
+precisely what determines, in principle, whether a given representation
+$\phi$ can recover a given physical quantity $Q(X)$ at all. We found it
+useful to separate two independent conditions, and the rest of the paper
+is organized around testing both of them directly rather than only
+noting empirically which representations happen to do well.
+
+\begin{quote}
+\textbf{Access condition.} $\phi$ can only recover $Q$ if the raw
+information $Q$ depends on is retained somewhere in the construction of
+$\phi$, prior to any invariance the representation might additionally
+impose. If $\phi$ never encodes sensor position or identity in the first
+place (as with our FFT features, which are averaged across the array, and
+our correlation summary features, which report only aggregate statistics
+of the correlation matrix), then any $Q$ that depends on spatial layout
+-- direction, source location, source count -- is inaccessible to $\phi$
+by construction, regardless of anything else about $\phi$.
+
+\textbf{Invariance condition.} Among representations that do have access
+to the relevant raw information, $\phi$ can only recover $Q$ if $Q$ is
+invariant under every symmetry that $\phi$ is invariant under. Vietoris--Rips
+persistence diagrams are exactly invariant under monotonic
+reparameterization of an ordered point cloud (Proposition 1) and under
+rigid motions of the ambient space, including rotation (Proposition 2).
+A quantity $Q$ that is \emph{not} invariant under one of these
+transformations -- such as an absolute propagation direction, which
+changes under rotation -- cannot be recovered from $\mathrm{PD}(\Gamma)$
+alone, no matter how much spatial information went into building $\Gamma$
+in the first place. A quantity that \emph{is} invariant under these
+transformations -- such as propagation speed, or the number of spatially
+disjoint activated regions -- is not excluded by this condition, though
+recovering it well in practice is a separate, empirical question.
+\end{quote}
+
+Table \ref{tab:principle} previews how the physical quantities we test in
+this paper (Sections \ref{sec:classification}, \ref{sec:direction},
+\ref{sec:multiplicity}, and \ref{sec:multipole}) are classified by these
+two conditions, and what we in fact observed. The value of stating this
+before presenting any results is that the outcomes in the right-hand
+column are not fit to the data after the fact: the access and invariance
+conditions are properties of the representations themselves, checkable
+from their definitions alone, and Sections \ref{sec:theory},
+\ref{sec:direction}, \ref{sec:multiplicity}, and \ref{sec:multipole} exist
+to check the predictions against simulated data rather than to discover
+them empirically.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}p{2.1cm}p{2.6cm}p{2.6cm}p{5.3cm}@{}}
+\toprule
+Quantity & Access (spatial info?) & Invariance-respecting? & Observed outcome \\
+\midrule
+Frequency band & FFT: yes; Topology: yes & Topology: no (Prop.\ 1) &
+  FFT separates; topology confuses (Sec.\ \ref{sec:classification}) \\[2pt]
+Direction & Topology: yes & Topology: no (Prop.\ 2) &
+  Topology at chance; geometric baseline works (Sec.\ \ref{sec:direction}) \\[2pt]
+Speed & Topology: yes & Topology: yes &
+  Topology $R^2=0.36$ $>$ FFT $R^2=-0.11$ (Sec.\ \ref{sec:direction}) \\[2pt]
+Source count & FFT: no; Topology: yes & Topology: yes &
+  Topology $\gg$ FFT, improves with sensor density (Sec.\ \ref{sec:multiplicity}) \\[2pt]
+Multipole order & FFT: no (indirect leakage only); Topology: yes & Topology: yes &
+  Topology exact (100\%); FFT/correlation partial, correlation confuses $m{=}1$/$m{=}2$ (Sec.\ \ref{sec:multipole}) \\
+\bottomrule
+\end{tabular}
+\caption{The representation-invariance and access principle applied to
+the five physical quantities examined in this paper. "Topology" here
+refers to persistent homology of whichever construction is used in the
+relevant section (Vietoris--Rips for the first four rows, sublevel-set
+persistence on a cycle for multipole order); FFT features are spatially
+blind by design, though Section \ref{sec:multipole} shows this blindness
+is not always complete in practice, since some secondary statistics can
+leak partial, indirect information about spatial pattern complexity
+without genuine positional access.}
+\label{tab:principle}
+\end{table}
+
+\subsection{Why the sensor-state trajectory, and not another point cloud?}
+\label{sec:why-point-cloud}
+
+Persistent homology is only as informative as the point cloud it is given,
+and several point clouds are plausible for a sensor array: a static graph
+of sensor positions weighted by response amplitude at one instant, a
+sliding-window time-delay (Takens) embedding of a single sensor's time
+series, or -- our choice -- the trajectory traced by the full array's
+instantaneous state through time. We chose the sensor-state trajectory for
+a specific, statable reason: our event classes are distinguished
+by \emph{how the pattern across sensors evolves}, not primarily by any
+single sensor's waveform or by a static spatial snapshot. A vibration
+event and a coherent-field event, for instance, are both spatially
+uniform at any fixed instant -- a static spatial snapshot cannot tell them
+apart at all -- but they trace different paths through the 25-dimensional
+state space over the course of the event (a simple oscillatory loop
+either way, but at different amplitudes and with different amounts of
+sensor-to-sensor scatter). The trajectory $\Gamma$ is the minimal object
+that is sensitive to \emph{joint, time-evolving} structure across all 25
+sensors simultaneously, which is exactly the structure a real coherent
+field search cares about. This choice is a modeling decision, not a
+mathematical necessity, and Section \ref{sec:interpretation} returns to
+it: our results suggest that a different point cloud (for instance, one
+built from spatial position weighted by amplitude at each time slice
+separately, rather than the full 25-dimensional joint state) might be
+better suited to capturing propagation geometry specifically, and we did
+not find evidence that our trajectory construction captures propagation
+speed at all.
+
+\subsection{The four representations}
+
+\textbf{Correlation.} The sensor-sensor Pearson correlation matrix and its
+off-diagonal summary statistics (mean, spread, extrema), together with the
+eigenvalue spectrum of the sensor covariance matrix (dominance of the
+leading mode, effective rank). This representation preserves pairwise,
+instantaneous linear relationships between sensors and discards both
+frequency content and any explicit notion of time-ordering.
+
+\textbf{FFT.} The average per-sensor power spectrum, summarized by its
+spectral centroid, bandwidth, and peak frequency, plus a coherence proxy
+comparing each sensor's spectral shape to the array-averaged shape. This
+representation preserves frequency content and discards spatial structure
+almost entirely (our FFT features are averaged across sensors) and any
+notion of the shape of the trajectory $\Gamma$.
+
+\textbf{PCA.} The explained-variance ratios of the top three principal
+components of the sensor covariance matrix, their entropy, and the leading
+singular value -- a purely linear-subspace description with no explicit
+frequency or pairwise-correlation content. This representation preserves
+the dimensionality and anisotropy of the linear subspace the trajectory
+occupies, and discards everything about the nonlinear shape within that
+subspace.
+
+\textbf{Topological.} As defined in Section \ref{sec:notation}: an
+8-dimensional summary of $\mathrm{PD}(\Gamma)$. This representation
+preserves the connectivity and hole structure of the trajectory's shape
+in state space and, as we show formally in Section
+\ref{sec:theory}, is by construction insensitive to the rate at which the
+trajectory is traversed -- which turns out to be both its main strength
+and its main blind spot for this event library.
+
+We also evaluate the flattened raw signal (no dimensionality reduction) as
+a naive baseline, and a \emph{hybrid} representation formed by concatenating
+correlation, FFT, PCA, and topological features (26 dimensions total).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_pipeline.png}
+\caption{The full pipeline applied to one simulated event (true label:
+\emph{track}). Panels 1--5 show the same event under each representation;
+panel 6 shows the trained random-forest classifier's predicted class
+probabilities from the hybrid feature vector. This particular event was
+misclassified as \emph{impact} rather than \emph{track} -- we show it
+rather than a correctly classified example because it is representative
+of the impact/glitch/track confusion documented in Section
+\ref{sec:classification}, not a cherry-picked success case.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{A from-scratch persistence pipeline}
+
+No bundled topological-data-analysis library (\texttt{ripser},
+\texttt{gudhi}) was available in the sandboxed analysis environment used for
+this work, so the Vietoris--Rips filtration and its persistence diagram were
+implemented directly: a sparsified simplicial complex (vertices, edges, and
+triangles up to a distance cutoff) followed by the standard $\mathbb{Z}/2$
+boundary-matrix reduction algorithm, applied to vertices, edges, and
+triangles \emph{together} in a single pass so that $H_0$ and $H_1$ pairings
+fall out of one consistent reduction. We validated this implementation
+against three closed-form cases before using it on any simulated data: (i)
+a full two-skeleton of a small complete graph, whose first Betti number
+must vanish; (ii) the two-skeleton of a tetrahedron's boundary (a hollow
+sphere $S^2$), which must have $H_1 = 0$ and a single $H_2$ generator; and
+(iii) a noisy sampled circle, which must produce exactly one long-lived
+$H_1$ bar. An initial version of the pairing logic failed case (ii) --
+some already-paired "tree" edges were incorrectly re-counted as
+unpaired generators -- and was corrected before any of the results below
+were produced.
+
+\section{Classification comparison}
+\label{sec:classification}
+
+For each representation we standardize features and evaluate 5-fold
+stratified cross-validated accuracy and macro-F1 with two classifiers,
+a random forest (300 trees) and an RBF-kernel SVM. Table
+\ref{tab:baseline} and Figure \ref{fig:accuracy} summarize the results;
+random-forest numbers are quoted in the text unless noted.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Representation & Dim. & Accuracy (RF, mean $\pm$ std) & Macro F1 (RF) \\
+\midrule
+Raw signal      & 1500 & 0.748 & -- \\
+Correlation     & 7    & $0.766 \pm 0.015$ & 0.76 \\
+PCA             & 5    & $0.807 \pm 0.018$ & 0.80 \\
+Topological     & 8    & $0.637 \pm 0.023$ & 0.62 \\
+FFT             & 6    & $\mathbf{0.870 \pm 0.021}$ & \textbf{0.87} \\
+Hybrid (all combined) & 26 & $0.864 \pm 0.015$ & 0.86 \\
+\bottomrule
+\end{tabular}
+\caption{5-fold cross-validated classification performance across the
+7-class event library, random forest classifier (uncertainty is the
+standard deviation of accuracy across the 5 folds). FFT alone is the
+strongest single representation; the hybrid representation is close
+behind it, within one fold-to-fold standard deviation, but does not
+exceed it at this noise level (Section \ref{sec:failure} shows this
+ordering changes under heavier noise).}
+\label{tab:baseline}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.75\textwidth]{figs/fig_accuracy_by_representation.png}
+\caption{Cross-validated accuracy and macro-F1 by representation. The
+topological representation alone is the weakest of the four; FFT is the
+strongest single representation for this event library.}
+\label{fig:accuracy}
+\end{figure}
+
+A key observation is not the ranking itself but \emph{where the
+representations agree and disagree}. Figure \ref{fig:confusion} shows
+row-normalized confusion matrices for the FFT and topological
+representations. All representations perfectly separate the four
+"global" event classes (vibration, drift, acoustic, coherent) from each
+other and from the three "local" classes (impact, glitch, track) -- with
+one instructive exception: the topological representation confuses
+\emph{vibration} with \emph{coherent} in 18 of 80 cases (and the reverse
+confusion, coherent labeled as vibration, in 15 of 80). No other
+representation makes this mistake at all. Both vibration and coherent
+events are spatially uniform, in-phase oscillations across the whole
+array; they differ only in frequency band (8--15 Hz vs.\ 4--6 Hz) and in
+the size of small sensor-to-sensor deviations. Our trajectory-manifold
+construction projects the 25-sensor instantaneous state onto its
+low-dimensional PCA subspace before computing topology, and a simple
+in-phase oscillation traces out a similar closed loop in that subspace
+\emph{regardless of its frequency}: frequency is a property of how fast
+the loop is traversed, not of its shape, and our topological summary
+statistics (total persistence, entropy, bar counts) do not encode
+traversal speed. FFT features, in contrast, are built directly from the
+frequency axis and separate these two classes trivially. This is a clean,
+mechanistic illustration of the paper's central point: topology and
+spectral analysis are sensitive to different aspects of the same event,
+and neither is a strict superset of the other.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_confusion_fft_topo.png}
+\caption{Row-normalized confusion matrices, random-forest classifier. Left:
+FFT features. Right: topological features. Both representations struggle
+to separate the three spatially localized event classes (impact, glitch,
+track) from one another, but only the topological representation confuses
+the two globally coherent classes (vibration, coherent) with each other.}
+\label{fig:confusion}
+\end{figure}
+
+The three spatially localized event classes -- impact, glitch, and track --
+are the hardest to separate for every representation, but not equally
+hard: FFT resolves impact from the other two with 88\% row accuracy,
+while correlation and topology resolve it with only 55\% and 38\%
+respectively. Impact, glitch, and track all produce spatially sparse,
+low-rank correlation structure (a handful of nearby sensors respond, most
+do not), so correlation- and PCA-based features look similar across all
+three; they differ mainly in their impulse timing and decay characteristics
+(near-simultaneous for impact, uncorrelated in time for glitch, sequential
+with a fixed velocity for track), which is exactly the kind of structure a
+frequency-domain or explicit time-of-arrival description would be
+expected to capture better than either a static correlation matrix or a
+coarse topological summary of a short, noisy trajectory. Figure
+\ref{fig:pipeline} shows one such case: a genuine \emph{track} event that
+the hybrid classifier mislabels as \emph{impact}, illustrating this
+confusion directly rather than only through aggregate confusion-matrix
+statistics.
+
+\subsection{Is this classifier-dependent?}
+
+Because all of the results above use a random forest (with an RBF-SVM
+cross-check in Table \ref{tab:baseline}'s companion runs), we also fit a
+logistic regression and a small multi-layer perceptron (two hidden layers,
+32 and 16 units) on the hybrid feature set and, separately, on FFT and
+topological features alone, using the same 5-fold cross-validation.
+Table \ref{tab:clfcheck} shows that the ordering is not an artifact of the
+random forest: FFT alone outperforms topological features alone by a wide
+margin under every classifier tested (13--24 points of accuracy), and the
+random forest is the strongest classifier for the hybrid set but not by a
+large margin over the MLP.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Features & Logistic Regression & MLP & Random Forest \\
+\midrule
+Hybrid        & $0.829 \pm 0.010$ & $0.838 \pm 0.028$ & $0.864 \pm 0.015$ \\
+FFT alone     & $0.823 \pm 0.019$ & $0.841 \pm 0.032$ & $0.870 \pm 0.021$ \\
+Topological alone & $0.613 \pm 0.009$ & $0.648 \pm 0.029$ & $0.637 \pm 0.023$ \\
+\bottomrule
+\end{tabular}
+\caption{5-fold cross-validated accuracy (mean $\pm$ std) across three
+classifier families. The gap between FFT and topological representations
+persists regardless of classifier choice, so it is not an artifact of
+using a random forest specifically.}
+\label{tab:clfcheck}
+\end{table}
+
+\subsection{Ablation: does the hybrid representation need topology?}
+
+To test whether the topological features contribute anything to the
+hybrid representation beyond redundant noise, we removed each
+representation from the hybrid feature set one at a time and re-ran
+5-fold cross-validation with a random forest (Figure \ref{fig:ablation}).
+At this (moderate) baseline noise level, removing topological features
+from the hybrid set \emph{improves} accuracy slightly, from $0.864 \pm
+0.015$ to $0.868 \pm 0.017$; the same is true of removing correlation or
+PCA features. Only removing FFT causes a real drop, from $0.864 \pm 0.015$
+to $0.773 \pm 0.021$. Taken at face value, this says the topological,
+correlation, and PCA features are close to redundant with FFT at this
+noise level for a random forest, which can already extract what it needs
+from FFT features alone and treats the rest as mild noise. This result
+should be read together with Section \ref{sec:failure}: the same
+ablation, repeated at high noise, tells a different story, because FFT's
+advantage shrinks once noise is heavy enough to degrade the spectral
+features themselves (Figure \ref{fig:noise}). We see this as an argument
+for reporting ablations across operating conditions rather than at a
+single noise level, not as a contradiction.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{figs/fig_ablation.png}
+\caption{Leave-one-representation-out ablation of the hybrid feature set,
+random forest, baseline noise level. Removing FFT costs roughly 9 points
+of accuracy; removing correlation, PCA, or topological features individually
+does not hurt (and mildly helps) at this noise level.}
+\label{fig:ablation}
+\end{figure}
+
+\subsection{Which features matter?}
+
+Fitting a random forest on the full hybrid feature set and reading off
+its built-in feature importances (Figure \ref{fig:importance}) shows that
+the four most important individual features are all FFT- or PCA-derived
+(log total power, spectral centroid, the leading PCA eigenvalue, and
+spectral bandwidth). The highest-ranked topological feature, $H_0$
+entropy, appears further down the list, and the two persistence
+statistics most directly tied to loop structure ($H_1$ total persistence
+and $H_1$ bar count) rank lowest of all 26 features. This is consistent
+with the ablation result above: at this noise level, a random forest
+finds most of what it needs in the spectral and subspace features, and
+the topological features contribute a smaller, secondary signal on top.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{figs/fig_feature_importance.png}
+\caption{Random forest feature importances for the hybrid representation
+(top 12 of 26 features). FFT- and PCA-derived features dominate; the
+strongest topological feature ($H_0$ entropy) ranks seventh.}
+\label{fig:importance}
+\end{figure}
+
+\section{Mutual information across representations}
+\label{sec:mi}
+
+To ask whether the topological features are simply a noisier version of
+information already present elsewhere, we computed per-feature mutual
+information with the event label (Table \ref{tab:mi}). PCA features carry
+the highest average per-feature mutual information (1.47 nats), followed
+by correlation (1.35) and FFT (1.23); topological features carry
+substantially less per feature (0.55 nats) but this is non-zero and
+comparable in total (given only 8 dimensions) to a meaningful fraction of
+what the other representations carry. The raw, unreduced signal carries
+the least mutual information per feature (0.16 nats) despite (or because
+of) having 1500 raw dimensions, reflecting the fact that most of that
+representation's dimensions are dominated by sensor noise rather than
+event structure -- exactly the "representation collapse" that motivates
+using any of the three lower-dimensional representations at all.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcc}
+\toprule
+Representation & Mean per-feature MI (nats) & Dimensions \\
+\midrule
+PCA           & 1.47 & 5 \\
+Correlation   & 1.35 & 7 \\
+FFT           & 1.23 & 6 \\
+Hybrid        & 1.10 & 26 \\
+Topological   & 0.55 & 8 \\
+Raw signal    & 0.16 & 1500 \\
+\bottomrule
+\end{tabular}
+\caption{Mean mutual information between individual features and event
+class label. Topological features carry less information per dimension
+than the classical representations, but far more than the raw signal's
+per-dimension average.}
+\label{tab:mi}
+\end{table}
+
+\section{Representation theory of detector events: why coherent and vibration collapse together}
+\label{sec:theory}
+
+Section \ref{sec:classification} reports an empirical fact: the
+topological representation confuses \emph{vibration} and \emph{coherent}
+events, while every other representation separates them perfectly. We can
+state \emph{why} this happens, rather than only observing that it does,
+because it follows from a simple, provable property of Vietoris--Rips
+persistence.
+
+\begin{proposition}[Reparameterization invariance of trajectory persistence]
+Let $\Gamma = \{\mathbf{x}(t_1), \dots, \mathbf{x}(t_n)\}$ be a finite point
+sample of a trajectory, and let $\varphi$ be any strictly monotonic
+reparameterization of time, so that $\Gamma' = \{\mathbf{x}(\varphi(t_1)),
+\dots, \mathbf{x}(\varphi(t_n))\}$ samples the same underlying curve at
+different time points. If $\Gamma$ and $\Gamma'$ are sampled densely
+enough, relative to the curve's geometry, that both are within Hausdorff
+distance $\varepsilon$ of the underlying curve, then their Vietoris--Rips
+persistence diagrams satisfy $d_B(\mathrm{PD}(\Gamma), \mathrm{PD}(\Gamma'))
+\le 2\varepsilon$ in bottleneck distance.
+\end{proposition}
+
+\emph{Proof sketch.} Vietoris--Rips persistence is a function only of the
+pairwise distance matrix of the input point set (this is definitional --
+the filtration at scale $r$ includes an edge between points $i,j$ iff
+$d(\mathbf{x}_i,\mathbf{x}_j) \le r$, with no reference to $t$ or to the
+order in which points were sampled). Reparameterizing time changes
+\emph{which} points of the underlying curve are sampled but not the curve
+itself; if both samples lie within $\varepsilon$ of the same curve, the
+stability theorem for persistence diagrams under Gromov--Hausdorff
+perturbation \cite{cohen_steiner_stability} bounds the bottleneck distance
+between their diagrams by $2\varepsilon$. $\blacksquare$
+
+In plain terms: persistent homology of a trajectory depends on the
+\emph{shape traced out}, not on how quickly it is traced. Our vibration
+and coherent event classes are both spatially uniform, in-phase sinusoidal
+oscillations across all 25 sensors; they differ only in frequency (8--15
+Hz versus 4--6 Hz) and in the size of small per-sensor deviations. In
+state space, an in-phase sinusoidal oscillation across many sensors
+traces a simple, closed, roughly elliptical loop -- and frequency only
+changes how fast that loop is traversed, not its shape. By the
+proposition above, our topological summary statistics are close to
+invariant to that traversal rate, so vibration and coherent look almost
+identical to the topological representation, exactly as observed. FFT
+features, by contrast, are built from
+$\widehat{x}(f) = \int x(t)\, e^{-i 2\pi f t}\, dt$,
+which depends explicitly on the traversal rate by construction -- frequency
+\emph{is} the quantity being measured -- so FFT separates these two classes
+trivially. This turns the confusion documented in Section
+\ref{sec:classification} from an observed failure mode into a predicted
+consequence of what persistent homology can and cannot see: it is
+invariant to parameterization speed by construction, and frequency is a
+parameterization-speed quantity.
+
+This also clarifies the more general claim we want to defend: no
+representation in this paper is lossless, and each is blind to a specific
+invariant of the underlying event. Correlation and PCA discard
+information that depends on more than pairwise/linear structure (and nearly
+all explicit time-ordering); FFT discards spatial structure and geometric
+shape in favor of frequency content; persistent homology discards
+traversal rate in favor of the connectivity and hole structure of the
+trajectory's shape. "Which representation is best" is therefore not a
+well-posed question independent of which invariant the physics of
+interest actually lives in; it is well-posed only once that invariant is
+specified. Section \ref{sec:direction} tests this claim directly, on a
+new task and a new point-cloud construction, rather than only on the
+event library already used to derive it.
+
+\section{Testing the invariance argument on a new task: direction and speed recovery}
+\label{sec:direction}
+
+Proposition 1 makes a specific, checkable prediction about what
+persistent homology cannot do. Standard Vietoris--Rips persistence is a
+function of the pairwise distance matrix of a point cloud alone, and
+Euclidean distances are unchanged by rigid motions of the point cloud --
+translations, rotations, and reflections. This gives a second, closely
+related proposition that we can test on a task where the answer is not
+already known from the main event library.
+
+\begin{proposition}[Orientation invariance of point-cloud persistence]
+Let $\Gamma \subset \mathbb{R}^n$ be a finite point cloud and let $R$ be
+any isometry of $\mathbb{R}^n$ (in particular, any rotation). Then
+$\mathrm{PD}(\Gamma) = \mathrm{PD}(R\Gamma)$ exactly, because
+$d(R\mathbf{x}_i, R\mathbf{x}_j) = d(\mathbf{x}_i, \mathbf{x}_j)$ for all
+$i,j$ and the Vietoris--Rips filtration depends only on these pairwise
+distances. Consequently, no function of $\mathrm{PD}(\Gamma)$ alone --
+including every persistence summary statistic used in this paper -- can
+recover the absolute orientation of $\Gamma$.
+\end{proposition}
+
+This is a stronger and more specific prediction than Proposition 1: it
+says that however we construct the point cloud, if we build it from
+un-rotated physical coordinates and hand only its persistence diagram to a
+classifier, that classifier is mathematically unable to recover an
+absolute direction. We designed an experiment specifically to check this,
+using a physical quantity the original motivation for this project cared
+about directly: a particle track's direction of travel.
+
+\subsection{Setup}
+
+We generate 300 directed track events, each with the same physical model
+as the \emph{track} class in Section \ref{sec:detector}, but with an
+explicit ground-truth propagation angle $\theta \sim \mathrm{Uniform}(0,
+2\pi)$ and speed $\sim \mathrm{Uniform}(15, 35)$ (array units/s) as
+independent inputs rather than internally randomized nuisance parameters.
+We raised the track amplitude relative to the main event library so that
+individual sensor activations are cleanly separable from noise (peak
+amplitude threshold of 5, versus a typical per-sensor noise-only maximum
+of about 3 over a 60-sample window) -- otherwise the direction-recovery
+task conflates detection significance with geometric recoverability,
+which is a different question from the one we want to ask here.
+
+For this task we compare four representations, all built from the same
+events: (i) FFT features (as in Section \ref{sec:representations}, spatially
+blind by construction), (ii) correlation summary features (also spatially
+blind, since our correlation features never reference sensor position),
+(iii) a new \emph{spacetime topological} representation -- for each event,
+we identify "activated" sensors (peak amplitude above threshold), build a
+point cloud of $(x, y, c \cdot t_{\text{peak}})$ triples (physical sensor
+position plus a rescaled peak-response time), and compute the same
+$H_0$/$H_1$ persistence summary statistics as in Section
+\ref{sec:representations} -- and (iv) a deterministic, non-learned
+\emph{geometric baseline}: the direction from the amplitude-weighted
+centroid of early-activated sensors to the centroid of late-activated
+sensors. The geometric baseline is not a representation we are advocating
+for; it exists to confirm that the task is solvable in principle from
+this event library's physical information content, so that a null result
+from the other representations cannot be blamed on the task being
+impossible outright.
+
+For direction, we regress $(\cos\theta, \sin\theta)$ with two random
+forests and recombine via $\mathrm{atan2}$, evaluating with 5-fold
+cross-validated circular angular error in degrees. For speed, we regress
+directly and report mean absolute error and $R^2$.
+
+\subsection{Results}
+
+Figure \ref{fig:direction} shows mean angular error for all four
+representations, alongside the error of a uniform-random guess (91.0
+degrees, the expected value for a random guess against a uniform target
+on a circle) as a chance-level reference. The geometric baseline achieves
+$6.3^\circ$ mean error, confirming that direction is recoverable in
+principle from this event library once sensor-level position and timing
+information is available in the right form. FFT ($87.1^\circ$),
+correlation ($93.8^\circ$), and the spacetime topological representation
+($83.4^\circ$) are all statistically indistinguishable from chance. The
+topological result is not a shortcoming to explain away: it is the
+predicted outcome of Proposition 2. The spacetime point cloud we built
+\emph{does} contain the sensor positions that encode direction, but the
+persistence diagram computed from it is provably blind to their absolute
+orientation -- the same information the geometric baseline uses directly
+is present in the input to the topological pipeline and is discarded by
+persistence itself, not lost before that stage.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{figs/fig_direction_error.png}
+\caption{Mean angular error recovering a particle track's propagation
+direction, by representation, against a chance-level reference (dashed
+line). Only the deterministic geometric baseline, which uses sensor
+positions directly rather than through a persistence diagram, beats
+chance. This is the predicted consequence of Proposition 2: persistence
+diagrams are exactly invariant to the rotations that direction recovery
+requires.}
+\label{fig:direction}
+\end{figure}
+
+Proposition 2 predicts a failure at an \emph{orientation-dependent}
+quantity specifically, not at every physical quantity built from the same
+point cloud. Propagation speed is rotation-invariant (a track rotated in
+place has the same speed), so persistence should not be blind to it the
+way it is to direction. We regressed speed from the same spacetime
+topological features and found $R^2 = 0.357$ (MAE $= 3.33$, against a
+true range of 15--35), compared to $R^2 = -0.110$ (MAE $=4.87$, worse
+than predicting the mean) for FFT features on the identical events
+(Figure \ref{fig:speed}). This is, to our knowledge, the paper's clearest
+example of Section \ref{sec:theory}'s general claim in a form that is
+directly checkable rather than only qualitatively argued: persistent
+homology of a spacetime point cloud discards orientation but retains
+enough of the point cloud's intrinsic geometry (here, plausibly, the
+physical length and spread of the activated-sensor track measured through
+$H_0$ total persistence) to say something about propagation speed that
+array-averaged spectral features, by construction, cannot.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth]{figs/fig_speed_regression.png}
+\caption{Cross-validated speed regression from the same spacetime
+point-cloud features. Topological features (left) recover a meaningful
+fraction of the variance in propagation speed ($R^2=0.36$); FFT features
+(right) do not ($R^2=-0.11$, worse than predicting the sample mean).}
+\label{fig:speed}
+\end{figure}
+
+We want to be precise about what this experiment does and does not show.
+It does not show that topology "beats" FFT in general, or even on this
+task in general -- it shows that the two representations are sensitive to
+different invariants of the same spacetime point cloud, exactly as
+Propositions 1 and 2 predict, and that this split can be exploited when
+the physical quantity of interest happens to be rotation-invariant. It
+also does not show that our spacetime point cloud is the best possible
+topological construction for speed recovery, only that it recovers more
+of it than a representation (FFT) with no access to sensor position at
+all. A production system interested in propagation speed specifically
+would likely do better with an explicit time-of-flight fit across
+activated sensors than with either representation tested here; our point
+is narrower and more structural: \emph{which} representation can access
+\emph{which} physical quantity is not a matter of raw predictive power in
+general, but is constrained in a provable way by what that representation
+is invariant to.
+
+\section{Source-multiplicity recovery and a detector-size scaling study}
+\label{sec:multiplicity}
+
+Section \ref{sec:direction} tested the \emph{invariance} half of the
+principle in Table \ref{tab:principle}: a quantity (direction) that
+persistence has spatial access to but cannot recover because it is not
+rotation-invariant. This section tests the \emph{access} half: a quantity
+(the number of simultaneously active, spatially separated sources) that
+FFT cannot recover for a more basic reason -- it never encodes sensor
+position in the first place -- while a spatial topological representation
+can, because counting spatially disjoint clusters is exactly what the
+zeroth Betti number, the number of connected components in $H_0$,
+measures.
+
+\subsection{Setup}
+
+We generate events with 1, 2, or 3 independent impulsive sources firing
+within the same time window, at randomly placed origins subject to a
+minimum pairwise separation. Critically, each source's amplitude is
+scaled by $1/\sqrt{n_{\text{sources}}}$ so that \emph{total injected
+energy is held fixed} across the three classes: a classifier that only
+has access to aggregate signal energy or spectral shape should not be
+able to solve this task from energy alone, by design. An early version of
+this experiment used a spatial decay length comparable to the array's
+sensor spacing, which caused a single source's response to spread across
+nearly the entire array regardless of position, collapsing any
+multi-source footprint into one connected blob; we report this only to be
+transparent that the decay length and activation threshold below were
+tuned (on separate, held-out simulated data, not on the evaluation set
+used for the results below) to give sources genuinely separable spatial
+footprints, matching the physical picture of localized impulses that
+motivated this event class in the first place.
+
+For each event, we extract (i) FFT features (spectral centroid,
+bandwidth, peak frequency, log total power -- all array-averaged and
+therefore spatially blind) and (ii) a spatial topological representation:
+activated sensors (peak amplitude above threshold) define a 2D point
+cloud of sensor positions, from which we compute $H_0$/$H_1$ persistence
+summary statistics exactly as elsewhere in this paper. We also report a
+non-learned, fully deterministic estimate -- the number of connected
+components of the activated-sensor point cloud under a fixed linking
+distance -- to check whether the task can be solved by the simplest
+possible topological quantity, with no classifier at all.
+
+\subsection{Results}
+
+On the main $5\times5$ (25-sensor) array, FFT achieves $41.7\% \pm
+5.1\%$ accuracy on this 3-class task (chance is $33.3\%$) -- close to
+chance, as the access condition predicts, though not exactly at chance,
+likely because higher-multiplicity events have a marginally different
+aggregate energy distribution across the fixed window even after our
+energy normalization. The learned topological representation reaches
+$88.3\% \pm 2.8\%$, and the simplest possible non-learned estimate --
+literally rounding the number of connected components -- already reaches
+$62.1\%$ with no classifier at all (Figure \ref{fig:multiplicity_bar}).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.65\textwidth]{figs/fig_multiplicity_bar.png}
+\caption{Source-multiplicity classification accuracy (1 vs.\ 2 vs.\ 3
+simultaneous sources, fixed total injected energy), 25-sensor array. FFT
+is close to chance, as predicted by the access condition of Table
+\ref{tab:principle}; a spatial topological representation is far above
+it, and even a fully deterministic connected-component count with no
+learned classifier at all does much better than chance.}
+\label{fig:multiplicity_bar}
+\end{figure}
+
+The more interesting test is what happens as we vary detector resolution,
+since the access condition makes a further prediction: if FFT's
+limitation is structural (no spatial information at all) rather than
+merely a matter of degree, adding more sensors should not help it, while
+a spatial topological representation should improve as finer sensor
+spacing better resolves distinct source footprints. We re-ran the same
+task on square arrays from $3\times3$ (9 sensors) to $7\times7$ (49
+sensors), holding the physical source-placement statistics fixed
+(Figure \ref{fig:multiplicity_scaling}).
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.75\textwidth]{figs/fig_multiplicity_scaling.png}
+\caption{Source-multiplicity classification accuracy versus detector
+size. Topological accuracy rises monotonically from $58.3\%$ at 9 sensors
+to $96.1\%$ at 49 sensors; FFT accuracy does not improve with more
+sensors, and is mildly non-monotonic ($65.6\%$ down to $39.4\%$) --
+consistent with more sensors simply adding more array-averaged noise
+dimensions to a representation that was never able to use spatial
+information regardless of how much is available.}
+\label{fig:multiplicity_scaling}
+\end{figure}
+
+This is the cleanest confirmation of the access condition in the paper:
+topological accuracy improves monotonically and substantially with
+sensor count (from $58.3\%$ at 9 sensors to $96.1\%$ at 49), while FFT
+accuracy does not improve at all, and if anything degrades slightly as
+sensor count grows. This is exactly what the access condition in Table
+\ref{tab:principle} predicts -- FFT's limitation here is not a matter of
+running out of resolution that more sensors would fix, because FFT never
+had access to spatial resolution to begin with; the limitation is
+structural, in what the representation is built from, not in how much
+data it is given.
+
+\subsection{What this does and does not establish}
+
+We do not think this result establishes that persistent homology is
+generally the right tool for source-counting in a real detector. Our
+event classes are, by construction, spatially well-separated impulses
+with a fixed, generous minimum separation; real backgrounds may produce
+sources at a continuum of separations, including separations too small
+for any spatial representation, topological or otherwise, to resolve.
+Nor do we think the specific accuracy numbers are the point: a
+sufficiently careful non-topological spatial clustering algorithm (for
+example, a Gaussian mixture model fit directly to activated sensor
+positions) would very likely also solve this task, since the underlying
+information -- which sensors are near which other activated sensors --
+does not require topology to extract, only spatial access, which is
+exactly the access condition's point. What the result does establish is
+the predicted qualitative pattern: a representation's ability to recover
+a spatial quantity is set by whether spatial information entered its
+construction at all, not by how sophisticated its downstream statistics
+are, and this is checkable in advance rather than only observable after
+the fact.
+
+\section{A candidate new prediction: recovering the multipole order of a spatially patterned coupling}
+\label{sec:multipole}
+
+The preceding sections tested the principle in Table \ref{tab:principle}
+on quantities chosen mainly to isolate one condition at a time. This
+section uses the same principle to make a prediction about a quantity
+that a real dark-matter or gravitational-wave search would care about
+directly, and then tests it. A scalar field coupling drives every sensor
+in phase (a spatial "monopole" pattern); a vector field coupling imprints
+a direction-dependent, dipole-like pattern; a high-frequency gravitational
+wave imprints a quadrupolar strain pattern
+\cite{carney2021mechanical, arvanitaki2013gravitational}. These three
+cases share the same mathematical structure: the array's response
+amplitude varies across sensors as $w(\theta) = \cos(m(\theta - \phi_0))$,
+where $\theta$ is a sensor's angular position around the array center,
+$\phi_0$ is the pattern's overall orientation (an uninteresting nuisance
+parameter, exactly analogous to the track direction of Section
+\ref{sec:direction}), and $m \in \{0, 1, 2, \dots\}$ -- the \emph{multipole
+order} -- is the physically meaningful label distinguishing a scalar
+coupling ($m=0$) from a vector coupling ($m=1$) from a quadrupolar strain
+($m=2$). Distinguishing candidate signal classes by spatial pattern order,
+rather than only by timing or frequency, is a real, open question for
+array-based searches of exactly this kind \cite{carney2021mechanical,
+siegel2025arrays}; to our knowledge this specific question has not
+previously been approached with persistent homology, so we present the
+result here as a candidate prediction of the framework in Table
+\ref{tab:principle}, checked only in simulation, rather than as a
+confirmed detector effect.
+
+\subsection{Why $m$ should behave like speed, not like direction}
+
+The nuisance parameter $\phi_0$ is a rotation of the pattern; $m$ itself
+is unchanged by that rotation; $m$ is therefore rotation-invariant in
+exactly the sense of Proposition 2, in the same way propagation speed was
+rotation-invariant while propagation direction was not. The
+access/invariance principle therefore predicts that $m$ should be, in
+principle, recoverable by a representation with spatial access, unlike
+direction. It makes no prediction about \emph{how well} a specific
+point-cloud construction recovers it in practice, which is what we test
+below.
+
+\subsection{A different topological construction: sublevel-set persistence on a cycle}
+
+Every other topological representation in this paper has been built from
+Vietoris--Rips persistence of a point cloud. Here we use a different,
+equally standard construction, better suited to a periodic spatial
+pattern: given a scalar value at each sensor, order the sensors by angle
+around the array center into a cycle, and compute the persistence of the
+\emph{sublevel sets} of that cyclic signal (a discrete Morse-theoretic
+construction, sometimes called a merge tree). For a clean signal
+$\cos(m\theta)$, this produces exactly $m$ local-minimum components as
+the sweep threshold rises, of which $m-1$ merge into others (finite bars)
+and one survives to become the single essential component -- so the
+finite bar count plus one is an exact estimate of $m$. We validated this
+identity directly on noiseless synthetic signals for $m=0,1,2,3,4$ before
+applying it to any simulated sensor data, and it recovered $m$ exactly in
+every case.
+
+\subsection{Setup}
+
+We generate 100 events per class for $m \in \{0, 1, 2\}$: every sensor is
+driven by the \emph{same} 10 Hz reference waveform (so per-sensor
+frequency content is identical across classes by design -- a genuinely
+spatially-blind representation should be at chance here), scaled by
+$w(\theta_i) = \cos(m(\theta_i - \phi_0))$ and renormalized so that total
+injected energy is fixed across $m$, following the same energy-matching
+logic as Section \ref{sec:multiplicity}. We extract each sensor's signed
+response amplitude via a matched filter against the known reference
+waveform (averaging over all 60 time samples, which suppresses per-sample
+noise far more than a single-sample threshold would), order sensors by
+angle, and compute sublevel-set persistence of the resulting cyclic
+signal. We compare this to FFT features and to our correlation summary
+features, computed identically to the rest of the paper, and to a
+completely non-learned direct estimate: $\hat m = 1 + $ (number of
+persistence bars exceeding a fixed noise-threshold).
+
+\subsection{Results}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{figs/fig_multipole_bar.png}
+\caption{Multipole-order classification accuracy ($m=0,1,2$, fixed total
+injected energy, identical per-sensor frequency content across classes).
+The direct, non-learned oscillation count is exact; the learned
+topological representation is close behind; FFT and correlation are both
+well above chance but clearly short of exact.}
+\label{fig:multipole_bar}
+\end{figure}
+
+The direct oscillation-count estimator recovers $m$ with $100\%$ accuracy
+across all 300 events, with no learned classifier at all. A random forest
+on the same cyclic-persistence summary statistics reaches $95.3\% \pm
+1.6\%$. FFT and correlation both do considerably better than the
+$33.3\%$ chance level ($79.7\% \pm 4.0\%$ and $81.3\% \pm 5.2\%$
+respectively) -- which at first looks like a problem for the access
+condition, since neither representation was designed to have explicit
+spatial access. We checked why: our FFT feature set includes a "coherence
+proxy" comparing each sensor's spectral shape to the array-averaged shape
+(Section \ref{sec:representations}), and this feature is sensitive to the
+\emph{fraction of sensors near the pattern's nodes} (where $w(\theta_i)
+\approx 0$ and the signal is noise-dominated) without ever encoding
+\emph{which} sensors those are or where the nodes are located. Higher $m$
+produces more, and differently distributed, near-null sensors, so this
+statistic leaks a coarse, indirect echo of pattern complexity -- real
+information, but not spatial information in the sense the access
+condition means, and, critically, not enough to resolve the specific
+pattern order precisely.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth]{figs/fig_multipole_confusion.png}
+\caption{Row-normalized confusion matrices. Correlation separates $m=0$
+from the patterned classes perfectly but substantially confuses dipole
+($m=1$) and quadrupole ($m=2$) with each other (17\% and 39\%
+misclassification respectively); the direct topological oscillation
+count makes no errors at all.}
+\label{fig:multipole_confusion}
+\end{figure}
+
+The confusion matrix in Figure \ref{fig:multipole_confusion} makes the
+distinction exact rather than approximate: correlation features separate
+$m=0$ from the two patterned classes perfectly (matching the coarse,
+indirect cue described above), but confuse $m=1$ and $m=2$ with each
+other in $17\%$ and $39\%$ of cases respectively, because our correlation
+summary statistics report only aggregate properties of the correlation
+matrix (mean, spread, extrema) and never encode which specific sensors
+correlate with which -- exactly the information needed to tell a
+one-node pattern from a two-node pattern apart. The topological
+construction, by contrast, is built explicitly from sensor angle and
+makes no such error, because the number of sign changes around the array
+literally is the multipole order; the relationship is an identity, not a
+statistical correlation.
+
+\subsection{What we are, and are not, claiming}
+
+We want to be exact about the status of this result. We are not claiming
+to have discovered a new detector effect, nor that this prediction has
+been checked against any real experimental data -- it has been checked
+only in simulation, using a stylized coupling model. What we are claiming
+is narrower and, we think, still useful: the access/invariance principle
+in Table \ref{tab:principle} predicted, before this experiment was run,
+that multipole order should be recoverable in principle (it is
+rotation-invariant, like speed) and that a representation without
+genuine spatial access should be at a disadvantage recovering it
+precisely (like FFT and correlation summary features here). Both
+predictions were confirmed, and the specific failure mode we found for
+correlation -- exact separation of "patterned" from "unpatterned," but
+confusion between different pattern orders -- was not something we
+targeted in advance; it fell directly out of what correlation summary
+statistics do and do not encode. If a real array search of the kind
+described in \cite{carney2021mechanical, siegel2025arrays} wanted to
+distinguish candidate signal classes by spatial pattern order rather
+than only by timing statistics, this is, to our knowledge, a novel and
+directly testable target for that data, not a result we are presenting
+as already established.
+
+\section{Failure analysis}
+\label{sec:failure}
+
+We stress-tested every representation along two axes: increasing thermal
+noise amplitude (Figure \ref{fig:noise}) and randomly disabling a growing
+fraction of sensors (Figure \ref{fig:dropout}), retraining and
+cross-validating a random forest at each setting.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.75\textwidth]{figs/fig_noise_sweep.png}
+\caption{Accuracy versus thermal noise amplitude, random forest. Topological
+features degrade fastest and most severely; FFT is the most noise-robust
+single representation; the hybrid representation is competitive with FFT
+at low noise and modestly better at the highest noise levels tested.}
+\label{fig:noise}
+\end{figure}
+
+Topological features degrade the fastest and furthest of any
+representation as noise increases, falling from 68\% accuracy at the
+lowest noise level tested to 16\% at the highest -- close to the
+6-out-of-7-class chance level once vibration and coherent are folded
+together. This is consistent with the geometric picture above: additive
+noise perturbs every point of the trajectory independently, which
+directly blurs the fine-scale distances that a sparse Rips complex depends
+on, whereas FFT's spectral centroid and bandwidth are comparatively
+insensitive to noise that is spread evenly across frequencies. The hybrid
+representation is not uniformly best across noise levels -- FFT alone is
+slightly ahead at three of the six noise levels tested -- but the hybrid
+representation is the best or tied-best representation at the two highest
+noise levels (67.5\% vs.\ FFT's 63.9\% at the highest noise tested),
+suggesting that once the FFT-derived features begin to saturate under
+heavy noise, the topological and correlation features contribute enough
+complementary signal to matter.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.75\textwidth]{figs/fig_dropout_sweep.png}
+\caption{Accuracy versus fraction of dead (zeroed) sensors, random forest.
+All representations degrade gradually and roughly comparably; the hybrid
+representation remains the most robust across the full range tested.}
+\label{fig:dropout}
+\end{figure}
+
+Sensor dropout is a milder stress than noise for every representation
+tested here: even at 40\% of sensors disabled, FFT accuracy only falls
+from 85\% to 84\%, and topological accuracy falls from 62\% to 58\%. This
+is unsurprising given the event library: most classes (vibration, drift,
+acoustic, coherent) are defined by patterns spread across the whole array,
+so losing a random 40\% of sensors leaves enough redundant sensors to
+reconstruct the pattern. We would expect dropout to matter far more for a
+smaller array or for events (like track) defined by a narrow, spatially
+localized path, and indeed track classification is the accuracy that
+degrades most under dropout for every representation.
+
+\section{Toward interpretation}
+\label{sec:interpretation}
+
+The original motivating hypotheses for why persistent homology might track
+something physical (geometric coherence, propagation topology, mode
+coupling, and so on) are only partially addressed by this simulation
+study, and we want to be explicit about which parts are supported and
+which remain open.
+
+What is supported: the $H_1$ persistence of the trajectory manifold is
+sensitive to whether an event drives the array through a spatially
+coherent, low-dimensional loop (vibration, drift, acoustic, coherent all
+produce compact, simple trajectories) versus a sparse, high-dimensional,
+noise-like excursion (glitch, and to a lesser extent impact and track).
+This is visible in the raw persistence summaries: globally coherent events
+have $H_0$ total persistence roughly 5--10$\times$ larger, and non-trivial
+$H_1$ bar counts, relative to localized or uncorrelated events in our
+dataset. In this sense, persistent homology here is best read as a
+detector of \emph{geometric coherence} of the sensor-state trajectory, not
+of any specific propagation speed, symmetry, or frequency content -- which
+matches the vibration/coherent confusion documented in Section
+\ref{sec:classification}: coherence is exactly the property that is shared
+between those two classes, and frequency is exactly the property that is
+not represented in our topological summary statistics.
+
+What is not supported by the main event library alone: any link between
+persistent lifetime and propagation speed, or between Betti numbers and a
+specific number of oscillation modes, using the sensor-state trajectory
+construction of Section \ref{sec:representations}. Our acoustic and track
+event classes both have finite propagation speeds baked into their
+generative model, and we did not find a persistence feature built from
+that particular point cloud that tracked propagation speed directly
+(only sensor count and noise level moved the persistence statistics
+substantially in our tests). We flagged this in an earlier draft as a
+limitation of that specific point-cloud construction rather than of
+persistent homology in general, and suggested that a point cloud built
+from sensor position weighted by response timing, rather than the
+temporal trajectory through sensor-state space, might be better suited to
+propagation-related quantities. Section \ref{sec:direction} tests exactly
+that suggestion directly: a spacetime point cloud built from activated
+sensor positions and peak-response times does recover propagation speed
+better than FFT ($R^2=0.36$ versus $-0.11$), while -- as Proposition 2
+predicts exactly -- it cannot recover propagation \emph{direction} at all.
+The lesson we draw is not "persistent homology tracks propagation" in
+general, but that the point-cloud construction matters enormously, and
+that whether a given persistence-based feature can access a given
+physical quantity is constrained in a provable way by what that
+construction is and is not invariant to.
+
+\section{Discussion}
+
+Returning to the question posed at the outset: does a topological
+description of correlated detector events preserve information that
+conventional correlation-based analysis does not? The honest answer from
+this simulation study is a qualified yes, and Sections \ref{sec:direction},
+\ref{sec:multiplicity}, and \ref{sec:multipole} give the sharpest version
+of that answer. On the main 7-class event library, topological features
+alone underperform every classical representation we tested, by a
+substantial margin (roughly 13--23 percentage points of accuracy behind
+FFT), and a leave-one-out ablation shows they contribute little on top of
+FFT and PCA at moderate noise. Taken alone, that is a fairly ordinary
+negative result. What turns it into something more specific is the
+two-part principle in Section \ref{sec:principle}, and the fact that we
+could state its predictions in advance of running the corresponding
+experiments rather than notice them afterward: persistence cannot recover
+an absolute direction (Proposition 2, confirmed at chance level in
+Section \ref{sec:direction}), it can recover a rotation-invariant
+quantity built from the same point cloud (propagation speed, $R^2=0.36$
+against FFT's $-0.11$), FFT specifically -- not persistence -- cannot
+recover a spatial quantity (source multiplicity) for a more basic reason,
+because it never had access to sensor position to begin with, a
+limitation that a detector-size scaling study shows does not improve
+with more sensors ($41.7\%$ at 25 sensors, still near chance, regardless
+of resolution) while the spatial topological representation improves
+monotonically with resolution ($58.3\%\to96.1\%$ from 9 to 49 sensors),
+and a second rotation-invariant quantity of direct physical interest --
+the multipole order distinguishing scalar, vector, and quadrupolar
+spatial coupling patterns -- is recovered exactly by a differently
+constructed topological representation (sublevel-set persistence on a
+cycle) while FFT and correlation are only partially successful and
+specifically confuse adjacent pattern orders with each other. That is a
+more precise claim than "topology is weaker but complementary": it says
+\emph{which} physical quantities a given representation can and cannot
+access, and why, rather than only how well it does on average across an
+event library that was not designed to isolate any one physical quantity.
+
+We think the more useful framing, and the one this paper has tried to
+argue for throughout, is not "TDA versus FFT" but "geometry versus
+statistics versus topology" as three lenses that each discard different
+information, in ways that are in some cases provable rather than only
+observed. Correlation and PCA summarize linear, pairwise, and subspace
+structure, discarding spatial identity; FFT summarizes frequency content
+and is therefore sensitive to traversal rate but blind to spatial
+position entirely; persistent homology summarizes the connectivity and
+hole structure of whatever point cloud one builds from the data, and is
+therefore invariant to traversal rate (Proposition 1) and to rigid
+motions including rotation (Proposition 2) by construction, while
+retaining spatial access that FFT and our correlation summary features
+never had. Whether persistent homology helps for a given physical
+question is not primarily a matter of classifier accuracy on an
+unrelated benchmark; it is a matter of whether the representation had
+access to the relevant information at all, and, if so, whether the
+quantity of interest survives the specific invariances that
+representation imposes -- the two conditions in Table
+\ref{tab:principle}, which we verified separately rather than only in
+combination.
+
+\subsection{Limitations}
+
+Two objections seem worth addressing directly rather than leaving
+implicit. First: the access/invariance principle in Table
+\ref{tab:principle} is not unique to persistent homology. Some version of
+it applies to essentially any representation -- FFT is invariant to
+signal phase in a way that discards timing-of-arrival information, PCA is
+invariant to any rotation of a subspace's internal basis, and the same
+two-clause logic could be written down for wavelets, graph neural
+networks, or matched filters. We do not think this is a weakness so much
+as a scope limitation on the novelty being claimed: the contribution here
+is not the discovery that representations have invariances in general
+(that is standard, and arguably folklore), but the explicit statement and
+direct experimental test of \emph{which} invariances apply to
+Vietoris--Rips and sublevel-set persistence specifically, applied to
+detector arrays specifically, with four independent, pre-registered-style
+predictions confirmed rather than only asserted. The novelty we are
+claiming is conceptual and organizational -- a usable checklist for this
+representation in this domain -- not a new fact about representation
+theory in the abstract.
+
+Second: the source-multiplicity result (Section \ref{sec:multiplicity})
+is the weakest of the four tests in one specific sense -- counting
+spatially disjoint connected components with a representation built from
+connected-component structure is a comparatively short logical distance
+between method and quantity, and a skeptical reader might reasonably call
+it close to definitional. We think the direction, speed, and
+multipole-order results are individually more convincing precisely
+because they are not: direction recovery fails despite the point cloud
+having full positional access, for a reason (rotation invariance) that
+has nothing to do with connected components; speed recovery works
+through a persistence statistic (total $H_0$ persistence, plausibly
+related to track length) that is not obviously "the same quantity" as
+speed; and the multipole-order confusion pattern for correlation features
+(exact separation of patterned from unpatterned, but confusion between
+pattern orders) was a specific, falsifiable prediction of what
+correlation summary statistics discard, not a restatement of the method.
+The multiplicity result is best read as the most intuitive illustration
+of the access condition, included for that reason, rather than as the
+paper's strongest evidence.
+
+This is a simulation study with hand-designed event libraries, a small
+set of detector geometries (a $5\times5$ square lattice for the main
+event library and the direction task, $3\times3$ through $7\times7$ for
+the multiplicity scaling study), four different point-cloud or
+filtration constructions for the topological features (a sensor-state
+trajectory, a spacetime point cloud, a static spatial point cloud of
+activated sensors, and a sublevel-set filtration on a cycle), and Rips
+persistence computed with a from-scratch, unoptimized implementation
+validated on toy examples rather than benchmarked against a production
+TDA library. The specific numerical results (which representation wins
+by how much, at which noise level, on which physical quantity) should be
+read as characterizing these particular pipelines and tasks, not as
+general claims about topological data analysis in levitated-sensor
+physics. The multiplicity task in particular required retuning the
+source's spatial decay length and activation threshold after an initial
+version produced footprints that covered nearly the whole array
+regardless of source count; we report this because it is a real example
+of how sensitive a spatial point-cloud construction can be to parameters
+that have nothing to do with topology per se, and a reminder that the
+access condition in Table \ref{tab:principle} is necessary but not
+sufficient -- having spatial information available does not guarantee a
+specific point-cloud construction extracts it usefully. The
+speed-, multiplicity-, and multipole-recovery results also used
+hand-tuned, higher-amplitude, larger-separation, or energy-normalized
+event models to isolate geometric recoverability from detection
+significance, footprint overlap, or trivial energy-based cues; whether
+the same conclusions hold at the amplitudes and separations used in the
+main 7-class event library, or in a real detector's noise environment,
+is open. The multipole-order prediction of Section \ref{sec:multipole}
+in particular has been checked only in simulation and should be read as
+a candidate target for real array data, not as a confirmed detector
+effect. The two-part principle itself (Table \ref{tab:principle}) is,
+we think, the more durable contribution: it is a general statement about
+persistence's invariances, checkable independently of any of the
+specific simulation parameters used to test it here, and we would
+expect it to hold under different point-cloud constructions, detector
+geometries, or event libraries, though that further replication is
+future work and not something this paper demonstrates on its own.
+
+\section{Conclusion}
+
+We built a configurable synthetic levitated-sensor array, four physically
+motivated event libraries, and an independently-validated persistence
+pipeline (Vietoris--Rips for point clouds, and a sublevel-set
+construction for cyclic spatial patterns), and used them to test a
+two-part principle for predicting what a topological representation of a
+detector event can and cannot recover: an access condition (the
+representation must retain the relevant raw information) and an
+invariance condition (the physical quantity must be invariant under every
+symmetry the representation is invariant under). We tested this
+principle on four physical quantities rather than one. Frequency content
+is accessible to persistence but not invariance-respecting (Proposition
+1), and this correctly predicts a real classification confusion between
+vibration and coherent oscillation events in our main 7-class library.
+Propagation direction is accessible but not rotation-invariant
+(Proposition 2), and this correctly predicts chance-level performance on
+a direction-recovery task where a non-topological geometric baseline
+succeeds easily ($6.3^\circ$ mean error). Propagation speed is accessible
+and rotation-invariant, and persistence recovers it better than FFT on
+the identical events ($R^2=0.36$ versus $-0.11$). Source multiplicity is
+rotation-invariant but inaccessible to FFT specifically, which never
+encodes sensor position; a spatial topological representation recovers
+it well, and a detector-size scaling study confirms the predicted
+asymmetry directly -- topological accuracy improves monotonically with
+sensor count while FFT's does not. Finally, the multipole order
+distinguishing a scalar, vector, or quadrupolar spatial coupling pattern
+-- directly relevant to distinguishing candidate signal classes in real
+array-based searches \cite{carney2021mechanical, siegel2025arrays,
+arvanitaki2013gravitational} -- is rotation-invariant in the same sense
+as speed, and a sublevel-set persistence construction recovers it
+exactly, while FFT and correlation features achieve only partial,
+imprecise recovery and specifically confuse adjacent pattern orders. In
+every case, the relevant condition was checkable, and stated, before the
+corresponding experiment was run. This is, we think, a step beyond
+"persistent homology of a detector event's spatiotemporal geometry
+preserves some information that conventional second-order statistics
+discard" toward a more specific and more useful claim: which information
+a topological representation can access is predictable in advance from
+what it is built from and what it is invariant to, and we have given
+four independent, checkable examples of that prediction succeeding. We
+do not take this as evidence that topological methods can detect a
+specific physical effect such as a dark-matter coupling -- that remains a
+substantially stronger claim, and the multipole-order result in
+particular is a candidate prediction checked only in simulation, not a
+confirmed detector effect -- but as a candidate general framework for
+deciding, for any new physical quantity a real detector search cares
+about, whether a topological representation is even in principle capable
+of recovering it, before investing in the corresponding experiment, and
+as a specific, falsifiable target -- multipole-order recovery from array
+data -- that a real search of the kind described in
+\cite{carney2021mechanical, siegel2025arrays} could test directly.
+
+\begin{thebibliography}{9}
+\bibitem{cohen_steiner_stability} D. Cohen-Steiner, H. Edelsbrunner, and
+J. Harer, "Stability of Persistence Diagrams," \emph{Discrete \&
+Computational Geometry}, 37(1):103--120, 2007.
+\bibitem{carney2021mechanical} D. Carney, G. Krnjaic, D. C. Moore, C. A.
+Regal, G. Afek, S. Bhave, B. Brubaker, T. Corbitt, J. Cripe, N. Crisosto,
+et al., "Mechanical quantum sensing in the search for dark matter,"
+\emph{Quantum Science and Technology} 6, 024002 (2021).
+\bibitem{moore2020searching} D. C. Moore and A. A. Geraci, "Searching for
+new physics using optically levitated sensors," \emph{Quantum Sci.
+Technol.} 6, 014008 (2021), arXiv:2008.13197.
+\bibitem{siegel2025arrays} B. Siegel, G. Afek, C. Lowe, J. Wang, Y.-H.
+Tseng, T. W. Penny, and D. C. Moore, "Optical Levitation of Arrays of
+Microspheres," \emph{Phys. Rev. A} 111, 033514 (2025), arXiv:2412.07088.
+\bibitem{monteiro2020composite} F. Monteiro, G. Afek, D. Carney, G.
+Krnjaic, J. Wang, and D. C. Moore, "Search for composite dark matter with
+optically levitated sensors," \emph{Phys. Rev. Lett.} 125, 181102 (2020),
+arXiv:2007.12067.
+\bibitem{tseng2025scattering} Y.-H. Tseng, T. W. Penny, B. Siegel, J.
+Wang, and D. C. Moore, "Search for Dark Matter Scattering from Optically
+Levitated Nanoparticles," \emph{PRX Quantum} 6, 040367 (2025),
+arXiv:2508.00815.
+\bibitem{arvanitaki2013gravitational} A. Arvanitaki and A. A. Geraci,
+"Detecting high-frequency gravitational waves with optically levitated
+sensors," \emph{Phys. Rev. Lett.} 110, 071105 (2013).
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,39 @@
+{
+  "geometric_baseline": {
+    "mean_error_deg": 6.287287484739378,
+    "median_error_deg": 4.745142504533245,
+    "std_error_deg": 5.565016156482823,
+    "n_failed": 5,
+    "n_total": 300
+  },
+  "fft": {
+    "mean_error_deg": 87.09585582543545,
+    "median_error_deg": 82.4422560484189,
+    "std_error_deg": 53.429846951505496
+  },
+  "correlation": {
+    "mean_error_deg": 93.7920298278131,
+    "median_error_deg": 95.14354390198497,
+    "std_error_deg": 52.13723416841969
+  },
+  "spacetime_topological": {
+    "mean_error_deg": 83.39842836490335,
+    "median_error_deg": 80.13102044627641,
+    "std_error_deg": 50.869889796110286
+  },
+  "chance_reference": {
+    "mean_error_deg": 90.95161374474111
+  },
+  "speed_regression_topological": {
+    "mae": 3.3317149968366566,
+    "r2": 0.3574167068217159,
+    "speed_range": [
+      15.301455570608333,
+      34.981175109596315
+    ]
+  },
+  "speed_regression_fft": {
+    "mae": 4.873968465368497,
+    "r2": -0.11031786954877543
+  }
+}
